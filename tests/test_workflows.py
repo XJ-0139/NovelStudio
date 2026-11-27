@@ -86,6 +86,54 @@ class Workflows(unittest.TestCase):
         self.assertEqual(raised.exception.status, 409)
         self.assertEqual(self.store.chapter(self.project, self.first["id"])["revision"], edit["revision"])
 
+    def test_paragraph_rewrite_can_refine_and_adopt_hand_edited_draft(self):
+        paragraph = self.first["paragraphs"][1]
+        request = dict(self.rewrite_data(), paragraph_ids=[paragraph["id"]])
+        with patch("studio.providers.Models.generate", side_effect=[{"text": "第一轮。"}, {"text": "第二轮。"}]) as generate:
+            initial = self.wait(self.jobs.start(self.project, request))
+            self.assertEqual(initial["status"], "succeeded", initial["error"])
+            followup = self.wait(self.jobs.start(self.project, dict(
+                request, basis_job_id=initial["id"], draft="作者修订的第一轮。", prompt="让结尾更自然。",
+            )))
+        self.assertEqual(followup["status"], "succeeded", followup["error"])
+        first, second = [json.loads(call[0][2])["正文片段"] for call in generate.call_args_list]
+        self.assertEqual(first, paragraph["text"])
+        self.assertEqual(second, "作者修订的第一轮。")
+        self.assertEqual(initial["result"]["scope"], followup["result"]["scope"])
+        self.assertEqual(followup["result"]["text"], "潮退了。\n\n第二轮。\n")
+        self.assertEqual(self.store.chapter(self.project, self.first["id"])["text"], self.first["text"])
+
+        applied = self.jobs.review(self.project, followup["id"], {"accept": True, "draft": "作者最终修订。"})
+        self.assertEqual(applied["text"], "潮退了。\n\n作者最终修订。\n")
+        saved_result = self.jobs.get(self.project, followup["id"])["result"]
+        self.assertEqual(saved_result["text"], applied["text"])
+        self.assertEqual(saved_result["diff"], compare(self.first["text"], applied["text"]))
+        with self.assertRaises(Problem):
+            self.jobs.start(self.project, dict(request, basis_job_id=initial["id"], draft="旧改稿"))
+
+    def test_reversed_paragraph_ids_are_rejected(self):
+        identifiers = [item["id"] for item in reversed(self.first["paragraphs"])]
+        with self.assertRaises(Problem) as rejected:
+            self.jobs.start(self.project, dict(self.rewrite_data(), paragraph_ids=identifiers))
+        self.assertEqual(rejected.exception.status, 409)
+
+    def test_catalog_uses_current_endpoint_without_saving_settings(self):
+        def catalog(url, key, timeout):
+            if url.endswith("/api/tags"):
+                return {"models": [{"model": "gemma4:e2b"}, {"name": "local:latest"}]}
+            return {"data": [{"id": "writing-large", "display_name": "Writing Large"},
+                             {"id": "writing-large"}, {"object": "model"}]}
+
+        with patch("studio.providers.call", side_effect=catalog) as call:
+            found = self.app.route("POST", ["settings", "models"], {
+                "provider": "compatible", "url": "http://127.0.0.1:1234/v1/",
+            })
+            self.assertEqual(call.call_args[0][0], "http://127.0.0.1:1234/v1/models")
+            ollama = self.app.route("POST", ["settings", "models"], {"provider": "ollama"})
+        self.assertEqual(found["models"], [{"id": "writing-large", "label": "Writing Large"}])
+        self.assertEqual([item["id"] for item in ollama["models"]], ["gemma4:e2b", "local:latest"])
+        self.assertEqual(self.app.models.select("compatible")["url"], "https://example.invalid/v1")
+
     def test_foreshadowing_review_and_stale_result(self):
         with patch("studio.providers.Models.generate", return_value=self.result_data()):
             job = self.wait(self.jobs.start(self.project, self.analysis_data()))

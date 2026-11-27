@@ -5,10 +5,13 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from . import __version__
 from .storage import Problem, field, save_json
 
 
@@ -121,10 +124,12 @@ class Models:
         self.config = config
         return self.settings()
 
-    def select(self, kind, model_required=True):
+    def select(self, kind, model_required=True, url=None):
         if not isinstance(kind, str) or kind not in PROVIDERS:
             raise Problem("请选择模型服务。")
         settings = dict(self.config[kind], kind=kind, key=os.getenv(KEYS.get(kind, ""), ""))
+        if url is not None and kind in {"ollama", "compatible"}:
+            settings["url"] = endpoint(url)
         if kind == "codex":
             settings["command"] = executable()
         else:
@@ -147,11 +152,17 @@ class Models:
             if auth.returncode != 0:
                 raise Problem("Codex CLI 未登录。请在终端运行 codex login。", 401)
             return version.stdout.decode("utf-8", errors="replace").strip() + " · 已登录"
-        route = "/api/tags" if kind == "ollama" else "/models"
-        data = call(settings["url"] + route, settings["key"], timeout=10)
-        if not isinstance(data, dict) or not isinstance(data.get("models" if kind == "ollama" else "data"), list):
-            raise Problem("模型目录格式不正确。", 502)
+        http_catalog(settings)
         return "接口已连接"
+
+    def catalog(self, kind, url=None):
+        settings = self.select(kind, model_required=False, url=url)
+        if kind == "codex":
+            rows = codex_catalog(settings["command"])
+            return model_options(rows, "model", "displayName", fallback="id")
+        if kind == "ollama":
+            return model_options(http_catalog(settings), "model", "name", fallback="name")
+        return model_options(http_catalog(settings), "id", "display_name")
 
     @staticmethod
     def generate(settings, instructions, content, schema, cancelled):
@@ -201,6 +212,88 @@ def nested_text(data, *keys):
         return data
     except (TypeError, KeyError, IndexError):
         raise Problem("模型接口返回的结构不正确。", 502)
+
+
+def http_catalog(settings):
+    ollama = settings["kind"] == "ollama"
+    route, key = ("/api/tags", "models") if ollama else ("/models", "data")
+    response = call(settings["url"] + route, settings["key"], timeout=10)
+    if not isinstance(response, dict) or not isinstance(response.get(key), list):
+        raise Problem("模型目录格式不正确。", 502)
+    return response[key]
+
+
+def model_options(rows, key, label_key, fallback=None):
+    models = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model = row.get(key)
+        if not model and fallback:
+            model = row.get(fallback)
+        if not isinstance(model, str) or not 0 < len(model) <= 160 or not model.strip():
+            continue
+        label = row.get(label_key)
+        models.setdefault(model, {"id": model, "label": label[:160] if isinstance(label, str) and label.strip() else model})
+    return list(models.values())
+
+
+def codex_catalog(command):
+    timeout = time.monotonic() + 12
+    messages = Queue()
+
+    def receive_lines(output):
+        for line in output:
+            messages.put(line)
+        messages.put(None)
+
+    def send(process, method, params, request_id=None):
+        message = {"method": method, "params": params}
+        if request_id is not None:
+            message["id"] = request_id
+        process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+        process.stdin.flush()
+
+    def result(request_id):
+        while time.monotonic() < timeout:
+            line = messages.get(timeout=max(0, timeout - time.monotonic()))
+            if line is None:
+                break
+            message = json.loads(line)
+            if message.get("id") == request_id:
+                if "result" in message and isinstance(message["result"], dict):
+                    return message["result"]
+                break
+        raise ValueError("Missing model catalog response")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="novel-models-") as folder, subprocess.Popen(
+            [command, "app-server", "-c", 'model_provider="openai"'], cwd=folder,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            reader = Thread(target=receive_lines, args=(process.stdout,), daemon=True)
+            reader.start()
+            try:
+                send(process, "initialize", {"clientInfo": {"name": "novel_studio", "version": __version__}}, 0)
+                result(0)
+                send(process, "initialized", {})
+                cursor, request_id, rows = None, 1, []
+                while True:
+                    send(process, "model/list", {"cursor": cursor, "includeHidden": False}, request_id)
+                    catalog = result(request_id)
+                    if not isinstance(catalog.get("data"), list):
+                        raise ValueError("Invalid model catalog")
+                    rows.extend(catalog["data"])
+                    cursor = catalog.get("nextCursor")
+                    if not cursor:
+                        return rows
+                    request_id += 1
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                reader.join(timeout=1)
+    except (OSError, ValueError, Empty, AttributeError):
+        raise Problem("无法读取 Codex 模型目录。请检查 CLI 版本或登录状态，也可以手工输入模型。", 502)
 
 
 def codex(settings, instructions, content, schema, cancelled):

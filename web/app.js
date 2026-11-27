@@ -16,6 +16,7 @@ const state = {
   projects: [], project: null, chapter: null, knowledge: [], page: "editor", tab: "edit",
   settings: null, text: "", prompt: "", selection: null, active: null, proposal: null,
   saving: null, timer: null, navOpen: false, analysisOrder: "story", characterTab: "profiles", relations: null,
+  selectedParagraphs: null, rewriteDrafts: new Map(),
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const path = suffix => `/projects/${state.project.id}${suffix || ""}`;
@@ -111,6 +112,7 @@ function selectChapter(chapter) {
   state.chapter = chapter;
   state.text = chapter ? chapter.text : "";
   state.selection = null;
+  state.selectedParagraphs = null;
   state.tab = "edit";
   state.proposal = null;
   state.prompt = "";
@@ -249,7 +251,8 @@ function assistantPanel() {
       <label for="prompt" class="input-title">编辑提示词</label>
       <textarea id="prompt" maxlength="4000" placeholder="例如，压缩环境描写，保留灯塔、信封和明天的日期。">${e(state.prompt)}</textarea>
       <div class="presets">${presets.map(value => `<button class="chip" data-preset="${value}">${value}</button>`).join("")}</div>
-      <div class="scope-line">${icon("file", 15)}<span id="edit-scope">${scopeText()}</span></div>
+      <div class="scope-line">${icon("file", 15)}<span id="edit-scope" aria-live="polite">${scopeText()}</span>
+        ${state.tab === "edit" ? '<button type="button" class="chip select-paragraph" id="select-paragraph">按段落选择</button>' : ""}</div>
       <button class="model-line" id="quick-settings"><span>${icon("spark", 14)}${e(model.name)}</span>${icon("down", 14)}</button>
       ${skills.picker("rewrite")}
       <button class="button primary action-wide" id="generate" ${active ? "disabled" : ""}>${icon("spark", 17)}${active ? "正在生成改写…" : "生成改写"}${icon("arrow", 17)}</button>
@@ -285,14 +288,44 @@ function render() {
 }
 
 function scopeText() {
-  return state.selection ? `选中文字 · ${words(state.text.slice(...state.selection))} 字符` : "当前章节 · 全文";
+  if (!state.selection) return "当前章节 · 全文";
+  const label = state.selectedParagraphs ? `选中 ${state.selectedParagraphs.ids.length} 段` : "选中文字";
+  return `${label} · ${words(state.text.slice(...state.selection))} 字符`;
 }
 
 function recordSelection() {
   const writer = $("#writer");
   if (!writer) return;
+  if (state.selectedParagraphs && (state.selectedParagraphs.start !== writer.selectionStart ||
+      state.selectedParagraphs.end !== writer.selectionEnd)) state.selectedParagraphs = null;
   state.selection = writer.selectionStart === writer.selectionEnd ? null : [writer.selectionStart, writer.selectionEnd];
   $("#edit-scope").textContent = scopeText();
+}
+
+async function selectParagraphs() {
+  const writer = $("#writer");
+  if (!writer) return;
+  const start = [...writer.value.slice(0, writer.selectionStart)].length;
+  const end = [...writer.value.slice(0, writer.selectionEnd)].length;
+  await flush();
+  if ($("#writer") !== writer) return;
+  const chosen = state.chapter.paragraphs.filter(item => {
+    const right = item.start + [...item.text].length;
+    return start === end ? item.start <= start && right >= start : item.start < end && right > start;
+  });
+  if (!chosen.length) {
+    writer.focus();
+    return toast("请将光标放在段落里，或拖选要改写的段落。", true);
+  }
+  const first = chosen[0];
+  const last = chosen[chosen.length - 1];
+  const chars = [...state.text];
+  const left = chars.slice(0, first.start).join("").length;
+  const right = chars.slice(0, last.start).join("").length + last.text.length;
+  state.selectedParagraphs = { ids: chosen.map(item => item.id), start: left, end: right };
+  writer.focus();
+  writer.setSelectionRange(left, right);
+  recordSelection();
 }
 
 function bind() {
@@ -311,7 +344,8 @@ function bind() {
   click("history", history);
   click("export-chapter", exportChapter);
   click("mode-edit", () => { state.tab = "edit"; render(); $("#writer").focus(); });
-  click("mode-preview", () => { state.tab = "preview"; state.selection = null; render(); });
+  click("mode-preview", () => { state.tab = "preview"; state.selection = null; state.selectedParagraphs = null; render(); });
+  click("select-paragraph", selectParagraphs);
   click("generate", () => rewrite(false));
   click("example", () => rewrite(true));
   click("review-proposal", () => showRewrite(state.proposal));
@@ -333,7 +367,9 @@ function bind() {
   const writer = $("#writer");
   if (writer) {
     writer.value = state.text;
+    if (state.selection) writer.setSelectionRange(...state.selection);
     writer.oninput = () => {
+      state.selectedParagraphs = null;
       state.text = writer.value;
       $("#word-count").textContent = `${words(state.text)} 字符`;
       setSave("等待保存", "busy");
@@ -563,10 +599,13 @@ async function settingsDialog() {
   const dynamic = id => {
     const current = settings.providers.find(item => item.id === id);
     const command = id === "codex" ? '<p class="muted">在终端运行 <code>codex login</code> 完成授权。模型名称留空时使用 CLI 默认模型。</p>' : "";
-    return field("模型名称", "model", current.model, 'maxlength="160"')
+    return field("模型名称（可手工输入）", "model", current.model, 'maxlength="160"')
+      + '<div id="model-picker" hidden></div>'
       + (["ollama", "compatible"].includes(id) ? field("接口基础地址", "url", current.url, 'type="url" maxlength="600" required') : "")
       + (current.key_env ? `<p class="muted">从本机环境变量 <code>${current.key_env}</code> 读取密钥 · ${current.key_present ? "已设置" : "未设置"}</p>` : "")
-      + command + '<button class="button secondary" type="button" id="check-provider">测试连接</button><p id="connection-result" class="muted" role="status"></p>';
+      + command + '<div class="buttons"><button class="button secondary" type="button" id="load-models">读取模型列表</button>'
+      + '<button class="button secondary" type="button" id="check-provider">测试连接</button></div>'
+      + '<p id="connection-result" class="muted" role="status"></p>';
   };
   form("模型设置", choose("模型服务", "provider", providers(), kind)
     + `<div class="form-stack" id="provider-fields">${dynamic(kind)}</div><label class="checkbox"><input type="checkbox" name="default" checked>设为默认模型服务</label>`,
@@ -577,6 +616,45 @@ async function settingsDialog() {
     toast("模型设置已保存");
   });
   function register() {
+    const address = $('[name="url"]', dialog);
+    const model = $('[name="model"]', dialog);
+    const picker = $("#model-picker");
+    const message = $("#connection-result");
+    let catalogTicket = 0;
+    if (address) address.oninput = () => {
+      catalogTicket++;
+      picker.hidden = true;
+      message.textContent = "";
+      $("#load-models").disabled = false;
+    };
+    click("load-models", async () => {
+      const button = $("#load-models");
+      const ticket = ++catalogTicket;
+      button.disabled = true;
+      picker.hidden = true;
+      message.textContent = "正在读取模型列表…";
+      try {
+        const request = { provider: $('[name="provider"]', dialog).value };
+        if (address) request.url = address.value;
+        const { models } = await api("/settings/models", request);
+        if (ticket !== catalogTicket || !picker.isConnected || !dialog.open) return;
+        if (models.length) {
+          const values = [["", "选择一个模型"], ...models.map(item =>
+            [item.id, item.label === item.id ? item.id : `${item.label} · ${item.id}`])];
+          picker.innerHTML = choose("服务返回的模型", "model-choice", values, model.value);
+          picker.hidden = false;
+          $('[name="model-choice"]', picker).onchange = event => {
+            if (event.target.value) model.value = event.target.value;
+          };
+          model.oninput = () => { $('[name="model-choice"]', picker).value = model.value; };
+        }
+        message.textContent = models.length ? `已读取 ${models.length} 个模型。请选择支持文本生成的模型。` : "服务返回了空目录，你可以手工输入模型名称。";
+      } catch (error) {
+        if (ticket === catalogTicket && message.isConnected) message.textContent = error.message;
+      } finally {
+        if (ticket === catalogTicket) button.disabled = false;
+      }
+    });
     click("check-provider", async event => {
       const message = $("#connection-result");
       const button = event.currentTarget || $("#check-provider");
@@ -591,16 +669,17 @@ async function settingsDialog() {
   register();
 }
 
-function confirmSend(title, model, content, submit) {
+function confirmSend(title, model, content, submit, back) {
   modal(title,
     `<div class="notice">${icon("shield", 21)}<div><strong>${e(model.name)}${model.model ? " · " + e(model.model) : ""}</strong><p>${model.external ? "所列内容将发送到模型服务进行处理。" : "所列内容将发送到本机模型接口。"}</p>${model.url ? `<small>${e(model.url)}</small>` : ""}</div></div>
-    <div class="send-scope">${content}</div>`,
-    '<button class="button secondary" id="send-cancel">取消</button><button class="button primary" id="send-confirm">确认发送</button>');
-  click("send-cancel", () => dialog.close());
+    <div class="send-scope">${content}</div><p class="form-error" id="send-error" role="alert"></p>`,
+    `<button class="button secondary" id="send-cancel">${back ? "返回对比" : "取消"}</button><button class="button primary" id="send-confirm">确认发送</button>`);
+  click("send-cancel", () => back ? back() : dialog.close());
   click("send-confirm", async () => {
     const button = $("#send-confirm");
     button.disabled = true;
     try { await submit(); }
+    catch (error) { const message = $("#send-error"); if (message) message.textContent = error.message; }
     finally { button.disabled = false; }
   });
 }
@@ -622,16 +701,19 @@ async function rewrite(demo) {
     start: [...state.text.slice(0, start)].length, end: [...state.text.slice(0, end)].length, prompt,
     consent: true, provider_selection: { model: model.model, url: model.url }, skills: selectedSkills,
   };
-  const submit = async () => {
-    const request = await api(`/projects/${pid}/jobs`, data);
-    dialog.close();
-    state.active = { id: request.id, project: pid };
-    render();
-    watchRewrite(pid, chapter.id, request.id);
-  };
+  if (!demo && state.selectedParagraphs) data.paragraph_ids = state.selectedParagraphs.ids;
+  const submit = () => submitRewrite(pid, chapter.id, data);
   if (demo) return submit();
-  confirmSend("确认改写范围", model, `<p><strong>${e(chapter.title)}</strong> · ${state.selection ? "选中文字" : "章节全文"} · ${words(selected)} 字符</p>
+  confirmSend("确认改写范围", model, `<p><strong>${e(chapter.title)}</strong> · ${scopeText()}</p>
     <pre>${e(selected)}</pre><p><strong>提示词</strong></p><p>${e(prompt)}</p>${skills.describe(selectedSkills)}`, submit);
+}
+
+async function submitRewrite(pid, cid, data) {
+  const request = await api(`/projects/${pid}/jobs`, data);
+  dialog.close();
+  state.active = { id: request.id, project: pid };
+  render();
+  watchRewrite(pid, cid, request.id);
 }
 
 async function watchRewrite(pid, cid, id) {
@@ -653,7 +735,11 @@ async function watchRewrite(pid, cid, id) {
       }
     } else {
       if (state.page === "analysis" && state.project?.id === pid) { await analysis.load(); render(); }
-      toast(job.status === "succeeded" ? "改写已完成，可在分析中心查看" : (job.error || "改写任务已结束"), job.status === "failed");
+      if (job.status === "succeeded" && state.page === "analysis" && state.project?.id === pid && !dialog.open) {
+        showRewrite(job);
+      } else {
+        toast(job.status === "succeeded" ? "改写已完成，可在分析中心查看" : (job.error || "改写任务已结束"), job.status === "failed");
+      }
     }
   } catch (error) {
     state.active = null;
@@ -664,52 +750,206 @@ async function watchRewrite(pid, cid, id) {
 
 function diffDialog(title, diff, settings) {
   let mode = "split";
-  const { left = "修改前", right = "修改后", detail = "", accept, reject, action = "采纳改写", disabled = false } = settings;
-  modal(title, `<div class="diff-toolbar"><div><span class="diff-count removed">−${diff.removed} 字符</span>
-    <span class="diff-count added">+${diff.added} 字符</span> <span class="muted">${e(detail)}</span></div>
-    <div class="segmented"><button id="split-diff" class="current">并排</button><button id="inline-diff">行内</button></div></div>
-    <div id="diff-content"></div>`, `<button class="button secondary" id="reject-diff">${reject ? "舍弃改写" : "关闭"}</button>
+  let latest;
+  let sequence = 0;
+  let editTimer;
+  const { left = "修改前", right = "修改后", detail = "", accept, reject, action = "采纳改写",
+    disabled = false, editor, followUp = "" } = settings;
+  modal(title, `<div class="diff-toolbar"><div><span id="diff-counts"></span><span class="muted">${e(detail)}</span></div>
+    <div class="segmented"><button id="split-diff" class="current">并排</button><button id="inline-diff">行内</button>
+    ${editor ? '<button id="edit-diff">手动编辑</button>' : ""}</div></div>
+    <div id="diff-content"></div>${followUp}<p class="form-error" id="diff-error" role="alert"></p>`,
+    `<button class="button secondary" id="reject-diff">${reject ? "舍弃改写" : "关闭"}</button>
     ${accept ? `<button class="button primary" id="accept-diff" ${disabled ? "disabled" : ""}>${icon("check", 16)}${e(action)}</button>` : ""}`, true);
+  const content = $("#diff-content");
+  const counts = $("#diff-counts");
+  const error = $("#diff-error");
+  const acceptButton = $("#accept-diff");
   const segment = ([code, text]) => code === 0 ? e(text) : `<mark class="${code < 0 ? "removed" : "added"}">${e(text)}</mark>`;
-  function display() {
+  const side = (rows, sign) => rows.filter(([code]) => code * sign >= 0).map(segment).join("");
+
+  function showCounts(current) {
+    counts.innerHTML = `<span class="diff-count removed">−${current.removed} 字符</span><span class="diff-count added">+${current.added} 字符</span>`;
+  }
+
+  function updateAccept() {
+    if (editor) acceptButton.disabled = editor.value() === editor.original;
+  }
+
+  function displayEditor(ticket) {
+    counts.innerHTML = "";
+    content.innerHTML = `<div class="diff-grid"><section><h3>修改前 · ${e(editor.scope)}</h3><pre id="rewrite-original"></pre></section>
+      <section><h3><label for="rewrite-draft">手动编辑改稿</label></h3><div class="rewrite-draft-area">
+      <pre class="rewrite-draft-highlights" aria-hidden="true"></pre>
+      <textarea id="rewrite-draft" class="rewrite-draft" spellcheck="false"></textarea></div></section></div>`;
+    const original = $("#rewrite-original");
+    const input = $("#rewrite-draft");
+    const highlights = $(".rewrite-draft-highlights", content);
+    original.textContent = editor.original;
+    input.value = editor.value();
+    const trailingLine = value => value.endsWith("\n") ? " " : "";
+    const syncScroll = () => { highlights.scrollTop = input.scrollTop; };
+    const current = draft => ticket === sequence && input.isConnected && dialog.open && draft === input.value;
+    let highlightedDraft;
+
+    async function refresh(draft) {
+      if (!current(draft)) return;
+      try {
+        const change = await editor.compareSelection(draft);
+        if (!current(draft)) return;
+        const scroll = original.scrollTop;
+        original.innerHTML = side(change.rows, -1);
+        original.scrollTop = scroll;
+        highlights.innerHTML = side(change.rows, 1) + trailingLine(draft);
+        highlightedDraft = draft;
+        showCounts(change);
+        error.textContent = "";
+        syncScroll();
+      } catch (problem) {
+        if (current(draft)) error.textContent = problem.message;
+      }
+    }
+
+    function schedule(event) {
+      const draft = input.value;
+      editor.change(draft);
+      updateAccept();
+      if (highlightedDraft !== undefined && highlightedDraft !== draft) {
+        highlights.replaceChildren();
+        highlightedDraft = undefined;
+      }
+      clearTimeout(editTimer);
+      if (!event.isComposing) editTimer = setTimeout(() => refresh(draft), 140);
+    }
+
+    input.oninput = schedule;
+    input.oncompositionend = schedule;
+    input.onscroll = syncScroll;
+    input.focus();
+    refresh(input.value);
+  }
+
+  async function display() {
+    const ticket = ++sequence;
+    clearTimeout(editTimer);
+    error.textContent = "";
     $("#split-diff").classList.toggle("current", mode === "split");
     $("#inline-diff").classList.toggle("current", mode === "inline");
-    $("#diff-content").innerHTML = mode === "split"
-      ? `<div class="diff-grid"><section><h3>${e(left)}</h3><pre>${diff.rows.filter(([code]) => code <= 0).map(segment).join("")}</pre></section>
-      <section><h3>${e(right)}</h3><pre>${diff.rows.filter(([code]) => code >= 0).map(segment).join("")}</pre></section></div>`
+    if (editor) $("#edit-diff").classList.toggle("current", mode === "edit");
+    updateAccept();
+    if (mode === "edit") {
+      displayEditor(ticket);
+      return;
+    }
+    const draft = editor?.value();
+    if (editor && draft !== latest) {
+      counts.textContent = "";
+      content.innerHTML = '<p class="muted" role="status">正在更新对比…</p>';
+      try {
+        const updated = await editor.compare(draft);
+        if (ticket !== sequence || !content.isConnected || !dialog.open) return;
+        diff = updated;
+        latest = draft;
+      } catch (problem) {
+        if (ticket === sequence && content.isConnected && dialog.open) {
+          counts.textContent = "";
+          content.replaceChildren();
+          error.textContent = problem.message;
+        }
+        return;
+      }
+    }
+    showCounts(diff);
+    content.innerHTML = mode === "split"
+      ? `<div class="diff-grid"><section><h3>${e(left)}</h3><pre>${side(diff.rows, -1)}</pre></section>
+      <section><h3>${e(right)}</h3><pre>${side(diff.rows, 1)}</pre></section></div>`
       : `<div class="diff-grid inline"><section><h3>完整变更</h3><pre>${diff.rows.map(segment).join("")}</pre></section></div>`;
   }
+  if (editor) latest = editor.generated;
   display();
-  click("split-diff", () => { mode = "split"; display(); });
-  click("inline-diff", () => { mode = "inline"; display(); });
-  click("reject-diff", async () => { if (reject) await reject(); dialog.close(); });
+  click("split-diff", () => { mode = "split"; return display(); });
+  click("inline-diff", () => { mode = "inline"; return display(); });
+  click("edit-diff", () => { mode = "edit"; return display(); });
+  click("reject-diff", async () => {
+    try { if (reject) await reject(); dialog.close(); }
+    catch (problem) { error.textContent = problem.message; }
+  });
   click("accept-diff", async () => {
-    const button = $("#accept-diff");
-    button.disabled = true;
+    acceptButton.disabled = true;
     try { await accept(); dialog.close(); }
-    finally { button.disabled = false; }
+    catch (problem) { error.textContent = problem.message; }
+    finally { acceptButton.disabled = false; updateAccept(); }
   });
 }
 
 function showRewrite(job) {
   const result = job.result;
   const bottom = job.decisions.rewrite;
+  const legacy = result.selection && !result.scope;
+  const stage = result.scope?.type === "paragraph" ? `所选 ${result.scope.paragraph_count} 段`
+    : result.selection ? "所选文字" : "整章";
+  const chars = [...result.original];
+  const scope = result.scope || { start: 0, end: chars.length };
+  const prefix = chars.slice(0, scope.start).join("");
+  const suffix = chars.slice(scope.end).join("");
+  const generated = result.text.slice(prefix.length, result.text.length - suffix.length);
+  const draft = state.rewriteDrafts.get(job.id) || { text: generated, prompt: "" };
+  const editable = !bottom && !job.stale && !legacy;
   const label = bottom ? (bottom === "accepted" ? "已采纳" : "已舍弃")
     : job.stale ? "正文已变化，请重新生成" : job.provider === "example" ? "预设示例 · 未调用模型"
-      : result.selection ? "选中文字改写" : "章节全文改写";
+      : `${result.basis_job_id ? "再次改写 · " : ""}${stage}`;
   async function review(accept) {
     await flush();
-    const chapter = await api(path(`/jobs/${job.id}/review`), { accept });
+    const update = accept && editable ? { draft: draft.text } : {};
+    const chapter = await api(path(`/jobs/${job.id}/review`), { accept, ...update });
     if (chapter && state.chapter?.id === chapter.id) selectChapter(chapter);
-    state.proposal = null;
+    state.rewriteDrafts.delete(job.id);
+    if (state.proposal?.id === job.id || (chapter && state.proposal?.result.chapter_id === chapter.id)) state.proposal = null;
     if (state.page === "analysis") await analysis.load();
     render();
     toast(accept ? "已采纳并保存改写" : "已舍弃改写");
   }
+  const originalRange = result.original.slice(prefix.length, result.original.length - suffix.length);
+  const editor = editable ? {
+    scope: stage, generated, original: originalRange,
+    value: () => draft.text,
+    change: text => { draft.text = text; state.rewriteDrafts.set(job.id, draft); },
+    compare: text => api("/diff", { before: result.original, after: prefix + text.replace(/^\ufeff+/, "") + suffix }),
+    compareSelection: text => api("/diff", { before: originalRange, after: text }),
+  } : null;
+  const followUp = editable ? `<details class="rewrite-followup" ${draft.prompt ? "open" : ""}><summary>用提示词继续改写</summary>
+    <label class="field">补充提示词<textarea id="rewrite-followup-prompt" rows="3" maxlength="4000"
+      placeholder="例如，保留上一轮的节奏，把对话写得更克制。">${e(draft.prompt)}</textarea></label>
+    <button type="button" class="button secondary" id="refine-rewrite">${icon("spark", 16)}预览发送范围</button></details>` : "";
   const used = (job.skills || []).map(item => item.title).join("、");
   diffDialog("改写前后对比", result.diff, { detail: used ? label + " · 技能 " + used : label,
     accept: bottom ? null : () => review(true), reject: bottom ? null : () => review(false),
-    disabled: job.stale || result.original === result.text });
+    disabled: job.stale || result.original === result.text, editor, followUp });
+  const followInput = $("#rewrite-followup-prompt");
+  if (!followInput) return;
+  followInput.oninput = () => {
+    draft.prompt = followInput.value;
+    state.rewriteDrafts.set(job.id, draft);
+  };
+  click("refine-rewrite", async () => {
+    const notice = $("#diff-error");
+    const prompt = draft.prompt.trim();
+    if (!prompt) { notice.textContent = "请输入补充提示词。"; followInput.focus(); return; }
+    if (!draft.text.trim()) { notice.textContent = "请先填写需要继续改写的内容。"; return; }
+    if (state.active) { notice.textContent = "有改写任务正在运行，请等待它完成。"; return; }
+    await flush();
+    const model = state.settings.providers.find(item => item.id === job.provider) || selectedModel();
+    const selectedSkills = skills.selected("rewrite");
+    const pid = job.project_id;
+    const data = {
+      kind: "rewrite", chapters: [result.chapter_id], revision: result.revision, provider: model.id, prompt,
+      basis_job_id: job.id, draft: draft.text, skills: selectedSkills, consent: true,
+      provider_selection: { model: model.model, url: model.url },
+    };
+    confirmSend("确认继续改写", model, `<p><strong>当前改稿 · ${e(stage)}</strong> · ${words(data.draft)} 字符</p>
+      <pre>${e(data.draft)}</pre><p><strong>补充提示词</strong></p><p>${e(prompt)}</p>${skills.describe(selectedSkills)}`,
+    () => submitRewrite(pid, result.chapter_id, data), () => showRewrite(job));
+  });
 }
 
 async function history() {

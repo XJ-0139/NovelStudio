@@ -46,6 +46,8 @@ class Workspace:
                 return self.models.save(data) if method == "POST" else self.models.settings()
         if parts == ["settings", "check"] and method == "POST":
             return {"message": self.models.check(data.get("provider"))}
+        if parts == ["settings", "models"] and method == "POST":
+            return {"models": self.models.catalog(data.get("provider"), data.get("url"))}
         if parts == ["skills"]:
             return self.skills.save(data) if method == "POST" else self.skills.list(include_archived=True)
         if parts and parts[0] == "skills" and len(parts) >= 2:
