@@ -8,3 +8,6 @@ __pycache__/
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal
+.desktop-build/
+/dist/
+/desktop/node_modules/

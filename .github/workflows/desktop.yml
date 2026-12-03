@@ -1,0 +1,48 @@
+name: Desktop packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'studio/**'
+      - 'web/**'
+      - 'tests/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            artifact: windows-x64
+          - runner: macos-15
+            artifact: macos-arm64
+          - runner: macos-15-intel
+            artifact: macos-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: novel-studio-${{ matrix.artifact }}
+          path: |
+            dist/*/*.exe
+            dist/*/*.dmg
+          if-no-files-found: error

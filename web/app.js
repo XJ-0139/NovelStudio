@@ -1202,6 +1202,8 @@ window.addEventListener("beforeunload", event => {
   if (state.chapter && state.chapter.text !== state.text) { event.preventDefault(); event.returnValue = ""; }
 });
 
+if (location.protocol === "studio:") window.novelStudioFlush = flush;
+
 async function start() {
   try {
     [state.projects, state.settings] = await Promise.all([api("/projects"), api("/settings"), skills.load()]);

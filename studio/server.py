@@ -1,4 +1,5 @@
 import argparse
+import hmac
 import io
 import json
 import mimetypes
@@ -16,6 +17,7 @@ from .providers import Models
 from .sample import example, seed
 from .skills import SkillLibrary
 from .storage import Library, Problem, field, manuscript
+from .workspace_lock import workspace_lock
 
 
 BASE = Path(__file__).resolve().parent.parent
@@ -161,6 +163,11 @@ class Handler(BaseHTTPRequestHandler):
             host = self.headers.get("Host")
             if host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
                 raise Problem("请使用本机地址访问。", 403)
+            desktop_token = getattr(self.server, "desktop_token", None)
+            if desktop_token and not hmac.compare_digest(
+                self.headers.get("X-Novel-Studio-Desktop", "").encode("latin-1"), desktop_token.encode("ascii")
+            ):
+                raise Problem("请从桌面窗口访问工作台。", 403)
             origin = self.headers.get("Origin")
             if origin and origin != f"http://{host}":
                 raise Problem("禁止跨站访问。", 403)
@@ -235,22 +242,24 @@ def main():
     parser.add_argument("--no-sample", action="store_true")
     args = parser.parse_args()
     try:
-        server = Server(("127.0.0.1", 8765 if args.port is None else args.port), Handler)
-    except OSError:
-        if args.port is not None:
-            parser.error(f"端口 {args.port} 不可用，请通过 --port 指定其他端口。")
-        server = Server(("127.0.0.1", 0), Handler)
-    try:
-        server.app = Workspace(args.data, sample=not args.no_sample)
-        print(f"Novel Studio  http://127.0.0.1:{server.server_port}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.app.close()
-    finally:
-        server.server_close()
+        with workspace_lock(args.data):
+            try:
+                server = Server(("127.0.0.1", 8765 if args.port is None else args.port), Handler)
+            except OSError:
+                if args.port is not None:
+                    parser.error(f"端口 {args.port} 不可用，请通过 --port 指定其他端口。")
+                server = Server(("127.0.0.1", 0), Handler)
+            with server:
+                server.app = Workspace(args.data, sample=not args.no_sample)
+                print(f"Novel Studio  http://127.0.0.1:{server.server_port}", flush=True)
+                try:
+                    server.serve_forever()
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    server.app.close()
+    except Problem as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":

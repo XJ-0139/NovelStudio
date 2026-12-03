@@ -1,14 +1,37 @@
 # Novel Studio 小说工作台
 
-**v0.1.0 · 本地优先的长篇写作与 AI 审阅工具**
+**v0.2.0 · 本地优先的长篇写作与 AI 审阅工具**
 
 把卷章、正文、人物关系、伏笔和时间线放在同一个工作台里。可以用提示词改写选区或整章，先并排查看差异，再决定是否采纳。分析结论带有可定位的原文引用，由作者确认后写入知识库。
 
-[快速开始](#快速开始) · [配置模型](#配置模型) · [基本用法](#基本用法) · [导入技能与 Agent 指南](#导入技能与-agent-指南) · [数据与备份](#数据与备份)
+[桌面版](#桌面版) · [Web 版](#快速开始) · [配置模型](#配置模型) · [基本用法](#基本用法) · [导入技能与 Agent 指南](#导入技能与-agent-指南) · [数据与备份](#数据与备份)
 
 ![Novel Studio 正文工作台，左侧为卷章目录，中间为正文，右侧为 AI 编辑助手](docs/images/workbench.png)
 
 截图使用内置虚构示例《潮汐来信》。
+
+## 桌面版
+
+桌面版自带 Python 和浏览器内核，打开应用即可进入工作台。安装包可在 GitHub Actions 的 **Desktop packages** 构建结果中下载。
+
+| 系统 | 安装方式 |
+| --- | --- |
+| Windows 64 位 | 运行 `.exe` 安装程序，在开始菜单打开 **Novel Studio**。 |
+| macOS（Apple 芯片或 Intel） | 下载对应芯片的 `.dmg`，打开后将 **Novel Studio** 拖入「应用程序」。 |
+
+默认数据位于 Windows 的 `%APPDATA%\Novel Studio\workspace` 或 macOS 的 `~/Library/Application Support/Novel Studio/workspace`。通过 **文件 → 打开数据目录** 可以定位当前工作区。Windows 安装包和 macOS 本地签名包可能触发系统的发布者验证，macOS 分发包可在构建时配置开发者签名与公证。
+
+要继续使用 Web 版的项目、设置和任务历史，先关闭 Web 服务，再启动桌面版并用 `--data` 指向原 `.novel-studio` 目录。将示例路径替换为你的实际路径。
+
+```powershell
+& 'C:\path\to\Novel Studio.exe' --data 'D:\path\to\.novel-studio'
+```
+
+```bash
+open -a "Novel Studio" --args --data "/path/to/.novel-studio"
+```
+
+从终端启动桌面版时，应用会继承当前终端配置的模型服务环境变量。macOS 可直接运行 `/Applications/Novel Studio.app/Contents/MacOS/Novel Studio` 来继承终端环境。
 
 ## 快速开始
 
@@ -203,6 +226,15 @@ python -m studio.importing "path/to/manuscript.md" --data ./.novel-studio/my-wri
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖改写采纳和恢复、跨批归并和续跑、证据校验、全文定位、导入导出和技能版本。v0.1.0 验证使用内置示例和模拟模型。真实生成结果取决于所选服务和模型。
+测试覆盖改写采纳和恢复、跨批归并和续跑、证据校验、全文定位、导入导出和技能版本。自动测试使用内置示例和模拟模型。
 
-后端位于 [`studio/`](studio/)，浏览器界面位于 [`web/`](web/)，测试位于 [`tests/`](tests/)。设计背景见 [本地开发参考文档](Novel_Studio_Local_Development_Reference.md)。
+桌面版使用 Node.js 22.12 或更新版本构建。Windows x64 生成安装程序，macOS 分别在 Apple 芯片和 Intel 环境构建对应的磁盘映像。
+
+```text
+cd desktop
+npm ci
+npm start
+npm run dist
+```
+
+安装包输出到 `dist/` 下的平台目录。后端位于 [`studio/`](studio/)，浏览器界面位于 [`web/`](web/)，桌面入口位于 [`desktop/`](desktop/)。设计背景见 [本地开发参考文档](Novel_Studio_Local_Development_Reference.md)。
