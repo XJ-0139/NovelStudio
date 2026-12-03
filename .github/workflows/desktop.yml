@@ -39,6 +39,34 @@ jobs:
         working-directory: desktop
       - run: npm run dist
         working-directory: desktop
+      - name: Verify packaged Mac app starts
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=$(find dist -type d -name 'Novel Studio.app' -prune -print)
+          codesign --verify --deep --strict "$app"
+          scratch=$(mktemp -d)
+          log="$scratch/app.log"
+          "$app/Contents/MacOS/Novel Studio" --data "$scratch/workspace" --no-sample --remote-debugging-port=0 > "$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            port=$(sed -nE 's/.*DevTools listening on ws:\/\/127\.0\.0\.1:([0-9]+).*/\1/p' "$log" | head -n 1)
+            if [[ -n "$port" ]] && curl --silent --fail --max-time 2 "http://127.0.0.1:$port/json/list" | node -e '
+              try {
+                const pages = JSON.parse(require("fs").readFileSync(0, "utf8"));
+                process.exit(pages.some(page => page.url === "studio://workspace/") ? 0 : 1);
+              } catch { process.exit(1); }
+            '; then
+              test -f "$scratch/workspace/tasks.sqlite3"
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat "$log"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: novel-studio-${{ matrix.artifact }}

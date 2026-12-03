@@ -86,6 +86,7 @@ async function main() {
   run(python, ["-B", "-m", "unittest", "discover", "-s", "tests", "-v"]);
 
   const platform = os === "win32" ? Platform.WINDOWS : Platform.MAC;
+  const macDeveloperSigning = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
   await build({
     projectDir: __dirname,
     targets: platform.createTarget(os === "win32" ? ["nsis"] : ["dmg"], Arch[arch]),
@@ -102,7 +103,7 @@ async function main() {
       ],
       artifactName: "Novel-Studio-${version}-${os}-${arch}.${ext}",
       nsis: { oneClick: false, perMachine: false },
-      mac: { identity: process.env.CSC_LINK || process.env.CSC_NAME ? undefined : "-" }
+      mac: { identity: macDeveloperSigning ? undefined : "-", hardenedRuntime: macDeveloperSigning }
     }
   });
 }
